@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FLOP Wallet Checker (testnet)</title>
+<style>
+  :root{--bg:#0e1116;--card:#171b22;--line:#262c36;--fg:#e8ecf2;--mut:#8b95a5;--acc:#7cc4ff;--ok:#4ade80;--warn:#fbbf24}
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg)}
+  main{max-width:760px;margin:0 auto;padding:24px 16px 48px}
+  h1{font-size:22px;margin:0 0 4px}
+  .sub{color:var(--mut);margin:0 0 20px;font-size:13px}
+  form{display:flex;gap:8px;margin-bottom:18px}
+  input{flex:1;min-width:0;padding:11px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);font:13px ui-monospace,Menlo,monospace}
+  button{padding:11px 16px;border-radius:10px;border:0;background:var(--acc);color:#04121f;font-weight:600;cursor:pointer}
+  button:disabled{opacity:.5;cursor:wait}
+  .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+  .lab{color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+  .val{font-size:24px;font-weight:650;margin-top:4px;font-variant-numeric:tabular-nums}
+  .note{color:var(--mut);font-size:12px;margin-top:4px}
+  .warn{color:var(--warn)}
+  .status{color:var(--mut);font-size:13px;margin:10px 0 0;min-height:18px}
+  table{width:100%;border-collapse:collapse;margin-top:8px;font-size:13px}
+  th,td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line)}
+  th{color:var(--mut);font-weight:500}
+  td.mono{font-family:ui-monospace,Menlo,monospace;font-size:12px}
+  h2{font-size:15px;margin:22px 0 4px}
+  a{color:var(--acc)}
+  footer{color:var(--mut);font-size:12px;margin-top:28px}
+  @media(max-width:520px){.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+  <h1>FLOP Wallet Checker</h1>
+  <p class="sub">FLOP testnet · read-only · paste any wallet address</p>
+  <form id="f">
+    <input id="addr" placeholder="5D4m…LH4L" autocomplete="off" spellcheck="false">
+    <button id="go">Check</button>
+  </form>
+  <div class="grid">
+    <div class="card"><div class="lab">Free FLOP</div><div class="val" id="free">—</div><div class="note" id="freeNote"></div></div>
+    <div class="card"><div class="lab">Stuck FLOP (recoverable)</div><div class="val" id="stuck">—</div><div class="note" id="stuckNote"></div></div>
+    <div class="card"><div class="lab">Total vouchers</div><div class="val" id="vTotal">—</div><div class="note" id="vNote"></div></div>
+    <div class="card"><div class="lab">Earned today (IST)</div><div class="val" id="vToday">—</div><div class="note" id="todayNote"></div></div>
+  </div>
+  <p class="status" id="status"></p>
+
+  <h2>Stuck channels</h2>
+  <p class="sub" style="margin:0">Expired channels whose escrow can be freed. Recovery is a transaction you sign yourself.</p>
+  <table><thead><tr><th>Channel</th><th>FLOP</th><th>Fix</th></tr></thead><tbody id="stuckRows"><tr><td colspan="3" class="note">—</td></tr></tbody></table>
+
+  <footer>
+    Balance and vouchers read straight from the chain (<span id="rpcName">testnet.flop.network</span>). Stuck channels from
+    <a href="https://flop.silknodes.io/refunds" target="_blank" rel="noopener">Silknodes Hotspot</a> (unofficial).
+    "Earned today" = voucher balance now minus at 00:00 IST. Nothing here signs or sends anything.
+  </footer>
+</main>
+
+<script type="module">
+import { decodeAddress, blake2AsU8a } from 'https://esm.sh/@polkadot/util-crypto@13.2.3';
+import { u8aToHex } from 'https://esm.sh/@polkadot/util@13.2.3';
+
+const RPCS = ['wss://testnet.flop.network/', 'wss://flop-testnet-rpc.publicnode.com/'];
+const SYSTEM_ACCOUNT = '26aa394eea5630e07c48ae0c9558cef7b99d880ec681799c0cf30e8886371da9';
+const ASSETS_ACCOUNT = '682a59d51ab9e48a8c8cc418ff9708d2b99d880ec681799c0cf30e8886371da9';
+const TIMESTAMP_NOW = '0xf0c365c3cf59d671eb72da0e7a4113c49f1f0515f462cdcf84e0f1d6045dfcbb';
+const VOUCHERS = [
+  '9eeb574d95c5fec6786b691f65a4b78ca519c5241883113a15418f44f7f076ee', // Agent
+  '78e5757334229e6422f53c9ee8117f2dab4b7f6dd08827d20d35df8fe5cce86e', // MinerBlockReward
+  'c0c7530b3840cb2e29ac8714fda06d6c1f353bcc20e2dbb156693c772bb4ad14', // MinerInferenceFee
+];
+const PLANCK = 10n ** 18n;
+const IST_MS = 5.5 * 3600 * 1000;
+const $ = (id) => document.getElementById(id);
+
+// ---- minimal JSON-RPC over WebSocket ----
+class Rpc {
+  constructor(url){ this.url=url; this.id=0; this.wait=new Map(); }
+  open(){ return new Promise((res,rej)=>{
+    const ws=new WebSocket(this.url); this.ws=ws;
+    const t=setTimeout(()=>{ws.close();rej(new Error('timeout'))},10000);
+    ws.onopen=()=>{clearTimeout(t);res(this)};
+    ws.onerror=()=>{clearTimeout(t);rej(new Error('ws error'))};
+    ws.onmessage=(e)=>{const m=JSON.parse(e.data);const w=this.wait.get(m.id);if(!w)return;this.wait.delete(m.id);m.error?w.rej(new Error(m.error.message)):w.res(m.result)};
+  });}
+  call(method,params=[]){ return new Promise((res,rej)=>{const id=++this.id;this.wait.set(id,{res,rej});this.ws.send(JSON.stringify({jsonrpc:'2.0',id,method,params}));setTimeout(()=>{if(this.wait.has(id)){this.wait.delete(id);rej(new Error('rpc timeout'))}},20000)}); }
+  close(){ try{this.ws.close()}catch{} }
+}
+async function connect(){
+  for(const u of RPCS){ try{ const r=await new Rpc(u).open(); $('rpcName').textContent=new URL(u).host; return r; }catch{} }
+  throw new Error('Could not reach a FLOP testnet RPC');
+}
+
+// ---- helpers ----
+const hex = (u8) => u8aToHex(u8).slice(2);
+const b2c = (h) => hex(blake2AsU8a(Uint8Array.from(h.match(/../g).map(x=>parseInt(x,16))),128)) + h;
+function leUint(h, byteOff, bytes){ if(!h) return 0n; const s=h.startsWith('0x')?h.slice(2):h; let v=0n; for(let i=bytes-1;i>=0;i--){ const p=s.substr((byteOff+i)*2,2); v=(v<<8n)+BigInt(parseInt(p||'0',16)); } return v; }
+const fmt = (planck, d=2) => (Number(planck/PLANCK) + Number(planck%PLANCK)/1e18).toLocaleString('en-IN',{minimumFractionDigits:d,maximumFractionDigits:d});
+
+async function voucherTotal(rpc, acctHex, at){
+  const keys = VOUCHERS.map(i => '0x'+ASSETS_ACCOUNT+b2c(i)+b2c(acctHex));
+  const vals = await Promise.all(keys.map(k => rpc.call('state_getStorage', at?[k,at]:[k])));
+  return vals.reduce((s,v)=>s+leUint(v,0,16),0n);
+}
+async function blockTime(rpc, n){
+  const h = await rpc.call('chain_getBlockHash',[n]);
+  const t = await rpc.call('state_getStorage',[TIMESTAMP_NOW,h]);
+  return { hash:h, ms:Number(leUint(t,0,8)) };
+}
+// last block with timestamp <= target
+async function blockAtOrBefore(rpc, headNum, headMs, targetMs){
+  let lo = Math.max(1, headNum - Math.ceil((headMs-targetMs)/1000) - 50); // fast-block lower bound
+  let hi = headNum;
+  let loT = await blockTime(rpc, lo);
+  while (loT.ms > targetMs && lo > 1){ lo = Math.max(1, lo - 20000); loT = await blockTime(rpc, lo); }
+  while (hi - lo > 1){
+    const mid = Math.floor((lo+hi)/2); const m = await blockTime(rpc, mid);
+    if (m.ms <= targetMs){ lo = mid; loT = m; } else hi = mid;
+  }
+  return loT;
+}
+
+async function check(address){
+  const st = $('status');
+  ['free','stuck','vTotal','vToday'].forEach(id=>$(id).textContent='…');
+  ['freeNote','stuckNote','vNote','todayNote'].forEach(id=>$(id).textContent='');
+  let acct;
+  try { acct = hex(decodeAddress(address)); } catch { st.textContent='That is not a valid FLOP (SS58) address.'; ['free','stuck','vTotal','vToday'].forEach(id=>$(id).textContent='—'); return; }
+  history.replaceState(null,'','?a='+address);
+  st.textContent='Connecting to the chain…';
+
+  // stuck channels (independent of RPC)
+  const stuckP = fetch('https://flop.silknodes.io/api/refunds?agent='+address).then(r=>r.json()).then(d=>{
+    const ch = d.channels||[];
+    const tot = ch.reduce((s,c)=>s+(+c.flop||0),0);
+    $('stuck').textContent = tot.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
+    $('stuckNote').textContent = ch.length+' channel'+(ch.length===1?'':'s')+(d.liveComplete===false?' · scan may be partial':'');
+    $('stuckRows').innerHTML = ch.length ? ch.map(c=>`<tr><td class="mono">${c.id.slice(0,10)}…${c.id.slice(-6)}</td><td>${(+c.flop).toFixed(2)}</td><td>${c.kind==='expire'?'expireForceOpen':c.kind==='timeout'?'timeout':(c.kind||'—')}</td></tr>`).join('') : '<tr><td colspan="3" class="note">No stuck channels.</td></tr>';
+  }).catch(()=>{ $('stuck').textContent='—'; $('stuckNote').innerHTML='<span class="warn">Silknodes did not answer</span>'; $('stuckRows').innerHTML='<tr><td colspan="3" class="note">Unavailable right now.</td></tr>'; });
+
+  let rpc;
+  try {
+    rpc = await connect();
+    st.textContent='Reading balance and vouchers…';
+    const [acc, vNow, head] = await Promise.all([
+      rpc.call('state_getStorage',['0x'+SYSTEM_ACCOUNT+b2c(acct)]),
+      voucherTotal(rpc, acct),
+      rpc.call('chain_getHeader',[]),
+    ]);
+    const free = leUint(acc,16,16), reserved = leUint(acc,32,16), frozen = leUint(acc,48,16);
+    $('free').textContent = fmt(free);
+    $('freeNote').textContent = (reserved||frozen) ? `reserved ${fmt(reserved)} · frozen ${fmt(frozen)}` : (acc? '' : 'account not found on chain');
+    $('vTotal').textContent = fmt(vNow);
+    $('vNote').textContent = 'all voucher streams';
+
+    st.textContent='Finding 00:00 IST block…';
+    const headNum = parseInt(head.number,16);
+    const headT = await blockTime(rpc, headNum);
+    const istNow = new Date(headT.ms + IST_MS);
+    const midnightMs = Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate()) - IST_MS;
+    const mb = await blockAtOrBefore(rpc, headNum, headT.ms, midnightMs);
+    const vMid = await voucherTotal(rpc, acct, mb.hash);
+    const today = vNow - vMid;
+    $('vToday').textContent = (today>=0n?'+':'') + fmt(today);
+    $('todayNote').textContent = 'since 00:00 IST '+istNow.toISOString().slice(0,10);
+    st.textContent = 'Updated '+new Date().toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'})+' IST · block #'+headNum.toLocaleString('en-IN');
+  } catch(e) {
+    st.innerHTML = '<span class="warn">'+e.message+'. Try again in a minute.</span>';
+    ['free','vTotal','vToday'].forEach(id=>{ if($(id).textContent==='…') $(id).textContent='—'; });
+  } finally { rpc && rpc.close(); await stuckP; $('go').disabled=false; }
+}
+
+$('f').addEventListener('submit', e=>{ e.preventDefault(); const a=$('addr').value.trim(); if(!a) return; $('go').disabled=true; check(a); });
+const q = new URLSearchParams(location.search).get('a');
+if (q){ $('addr').value=q; $('go').disabled=true; check(q); }
+</script>
+</body>
+</html>
