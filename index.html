@@ -56,6 +56,20 @@
   <p style="margin:6px 0"><button id="copyAll" style="display:none">Copy all stuck channel IDs</button></p>
   <table><thead><tr><th>Channel ID</th><th>FLOP</th><th>State</th><th>Fix</th></tr></thead><tbody id="stuckRows"><tr><td colspan="4" class="note">—</td></tr></tbody></table>
 
+  <h2>How to reclaim stuck FLOP</h2>
+  <p class="sub" style="margin:0 0 6px">Use polkadot.js with your own wallet extension. You sign each transaction yourself, and each one costs a small fee.</p>
+  <p><a href="https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Ftestnet.flop.network%2F#/extrinsics" target="_blank" rel="noopener">Open polkadot.js Extrinsics (FLOP testnet)</a></p>
+  <ol class="sub" style="line-height:1.7">
+    <li>Open the link above and connect your wallet extension (Polkadot.js, Talisman or SubWallet).</li>
+    <li>In "using the selected account", pick the wallet that opened the channel.</li>
+    <li>In "submit the following extrinsic", choose <b>computeChannel</b>.</li>
+    <li>Pick the call shown in the Fix column for that channel: <b>timeout</b> for Open channels, <b>expireForceOpen</b> for Awaiting ack.</li>
+    <li>Paste the Channel ID (use the Copy button) into <b>channel_id</b>.</li>
+    <li>Click <b>Submit Transaction</b>, then <b>Sign and Submit</b> in your wallet.</li>
+    <li>Wait for the green "ExtrinsicSuccess" note. The escrow returns to your free balance. Press Check again to refresh.</li>
+  </ol>
+  <p class="sub">Tips: do one channel first to test. Don't use <b>finalize</b> (it fails with BadState and you lose the fee). If a call fails with a time error, the channel isn't past its limit yet, so wait and retry.</p>
+
   <footer>
     Balance and vouchers read straight from the chain (<span id="rpcName">testnet.flop.network</span>). Channel list indexed from FlopScan about every 30 min, plus
     <a href="https://flop.silknodes.io/refunds" target="_blank" rel="noopener">Silknodes Hotspot</a> (unofficial, third-party); each channel's escrow and state are then read live from the chain.
