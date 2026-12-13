@@ -42,6 +42,7 @@
   </form>
   <div class="grid">
     <div class="card"><div class="lab">Free FLOP</div><div class="val" id="free">—</div><div class="note" id="freeNote"></div></div>
+    <div class="card"><div class="lab">Locked in channels</div><div class="val" id="locked">—</div><div class="note" id="lockedNote"></div></div>
     <div class="card"><div class="lab">Stuck FLOP (recoverable)</div><div class="val" id="stuck">—</div><div class="note" id="stuckNote"></div></div>
     <div class="card"><div class="lab">Total vouchers</div><div class="val" id="vTotal">—</div><div class="note" id="vNote"></div></div>
     <div class="card"><div class="lab">Earned today (IST)</div><div class="val" id="vToday">—</div><div class="note" id="todayNote"></div></div>
@@ -50,12 +51,13 @@
   <p class="status" id="status"></p>
 
   <h2>Stuck channels</h2>
-  <p class="sub" style="margin:0">Expired channels whose escrow can be freed. Recovery is a transaction you sign yourself.</p>
-  <table><thead><tr><th>Channel</th><th>FLOP</th><th>Fix</th></tr></thead><tbody id="stuckRows"><tr><td colspan="3" class="note">—</td></tr></tbody></table>
+  <p class="sub" style="margin:0">Channels past their time limit whose escrow can be freed. Recovery is a transaction you sign yourself.</p>
+  <p style="margin:6px 0"><button id="copyAll" style="display:none">Copy all stuck channel IDs</button></p>
+  <table><thead><tr><th>Channel ID</th><th>FLOP</th><th>State</th><th>Fix</th></tr></thead><tbody id="stuckRows"><tr><td colspan="4" class="note">—</td></tr></tbody></table>
 
   <footer>
-    Balance and vouchers read straight from the chain (<span id="rpcName">testnet.flop.network</span>). Stuck channels from
-    <a href="https://flop.silknodes.io/refunds" target="_blank" rel="noopener">Silknodes Hotspot</a> (unofficial).
+    Balance and vouchers read straight from the chain (<span id="rpcName">testnet.flop.network</span>). Channel list indexed from FlopScan about every 30 min, plus
+    <a href="https://flop.silknodes.io/refunds" target="_blank" rel="noopener">Silknodes Hotspot</a> (unofficial, third-party); each channel's escrow and state are then read live from the chain.
     Faucet payouts indexed from <a href="https://testnet.flopscan.io" target="_blank" rel="noopener">FlopScan</a> (faucet signer 5CcDr5…tXtw), refreshed about every 30 min.
     "Earned today" = voucher balance now minus at 00:00 IST. Nothing here signs or sends anything.
   </footer>
@@ -74,6 +76,7 @@ const VOUCHERS = [
   '78e5757334229e6422f53c9ee8117f2dab4b7f6dd08827d20d35df8fe5cce86e', // MinerBlockReward
   'c0c7530b3840cb2e29ac8714fda06d6c1f353bcc20e2dbb156693c772bb4ad14', // MinerInferenceFee
 ];
+const CHANNELS = '130ba67ef498736437f36679a246a7547759ccc18de172078306ca5973251a7b';
 const PLANCK = 10n ** 18n;
 const IST_MS = 5.5 * 3600 * 1000;
 const $ = (id) => document.getElementById(id);
@@ -125,39 +128,84 @@ async function blockAtOrBefore(rpc, headNum, headMs, targetMs){
   return loT;
 }
 
+// Channel layout (ComputeChannel.Channels): agent 0..32, ..., escrow u128 @193, sla{max_turns,max_duration,reattest} @209,
+// nonce @221, opened_at @229, last_attested_at @233, state enum @237 (0 Open, 1 Settling, 2 Closed, 3 PendingAck{ack_deadline u32 @238})
+const STATE_NAMES = ['Open','Settling','Closed','Awaiting ack'];
+async function readChannels(rpc, acctHex, headNum, idsP){
+  const [idx, silk, meta] = await idsP;
+  const ids = [...new Set([...idx, ...silk].map(x=>x.toLowerCase()))];
+  let locked=0n, stuck=0n, open=0, rows=[];
+  for (let i=0;i<ids.length;i+=200){
+    const part = ids.slice(i,i+200);
+    const keys = part.map(id=>'0x'+CHANNELS+b2c(id.slice(2)));
+    const res = await rpc.call('state_queryStorageAt',[keys]);
+    const vals = new Map(((res&&res[0]&&res[0].changes)||[]).map(([k,v])=>[k,v]));
+    part.forEach((id,j)=>{
+      const v = vals.get(keys[j]); if(!v) return;
+      const h = v.slice(2);
+      if (h.slice(0,64) !== acctHex) return;
+      const escrow = leUint(h,193,16), maxDur = Number(leUint(h,213,4)), last = Number(leUint(h,233,4));
+      const state = parseInt(h.substr(237*2,2),16);
+      if (state===2) return;
+      locked += escrow; open++;
+      let fix = null;
+      if (state===0 && headNum > last + maxDur) fix='timeout';
+      if (state===3 && headNum > Number(leUint(h,238,4))) fix='expireForceOpen';
+      if (fix){ stuck += escrow; rows.push({id, escrow, state:STATE_NAMES[state], fix}); }
+    });
+  }
+  $('locked').textContent = fmt(locked);
+  $('lockedNote').textContent = open+' open channel'+(open===1?'':'s')+(meta&&meta.updated?' · list '+new Date(meta.updated*1000).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'})+' IST':'');
+  $('stuck').textContent = fmt(stuck);
+  window.__stuckIds = rows.map(c=>c.id);
+  $('copyAll').style.display = rows.length ? '' : 'none';
+  $('stuckNote').textContent = rows.length+' channel'+(rows.length===1?'':'s')+' past time limit';
+  rows.sort((a,b)=> (b.escrow>a.escrow)?1:-1);
+  $('stuckRows').innerHTML = rows.length ? rows.map(c=>`<tr><td class="mono" style="word-break:break-all;font-size:12px">${c.id} <button class="cp" data-id="${c.id}">Copy</button> <a href="https://testnet.flopscan.io/channels/${c.id}" target="_blank" rel="noopener">FlopScan</a></td><td>${fmt(c.escrow)}</td><td>${c.state}</td><td>${c.fix}</td></tr>`).join('') : '<tr><td colspan="4" class="note">No stuck channels.</td></tr>';
+}
+
+document.addEventListener('click', e=>{
+  const b=e.target.closest('button.cp, #copyAll'); if(!b) return;
+  const txt = b.id==='copyAll' ? (window.__stuckIds||[]).join('\n') : b.dataset.id;
+  navigator.clipboard.writeText(txt).then(()=>{ const t=b.textContent; b.textContent='Copied'; setTimeout(()=>b.textContent=t,1200); });
+});
+
 async function check(address){
   const st = $('status');
-  ['free','stuck','vTotal','vToday','fct'].forEach(id=>$(id).textContent='…');
-  ['freeNote','stuckNote','vNote','todayNote','fctNote'].forEach(id=>$(id).textContent='');
+  ['free','locked','stuck','vTotal','vToday','fct'].forEach(id=>$(id).textContent='…');
+  ['freeNote','lockedNote','stuckNote','vNote','todayNote','fctNote'].forEach(id=>$(id).textContent='');
   let acct;
-  try { acct = hex(decodeAddress(address)); } catch { st.textContent='That is not a valid FLOP (SS58) address.'; ['free','stuck','vTotal','vToday'].forEach(id=>$(id).textContent='—'); return; }
+  try { acct = hex(decodeAddress(address)); } catch { st.textContent='That is not a valid FLOP (SS58) address.'; ['free','locked','stuck','vTotal','vToday','fct'].forEach(id=>$(id).textContent='—'); return; }
   history.replaceState(null,'','?a='+address);
   st.textContent='Connecting to the chain…';
 
-  // stuck channels (independent of RPC)
-  const stuckP = fetch('https://flop.silknodes.io/api/refunds?agent='+address).then(r=>r.json()).then(d=>{
-    const ch = d.channels||[];
-    const tot = ch.reduce((s,c)=>s+(+c.flop||0),0);
-    $('stuck').textContent = tot.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
-    $('stuckNote').textContent = ch.length+' channel'+(ch.length===1?'':'s')+(d.liveComplete===false?' · scan may be partial':'');
-    $('stuckRows').innerHTML = ch.length ? ch.map(c=>`<tr><td class="mono">${c.id.slice(0,10)}…${c.id.slice(-6)}</td><td>${(+c.flop).toFixed(2)}</td><td>${c.kind==='expire'?'expireForceOpen':c.kind==='timeout'?'timeout':(c.kind||'—')}</td></tr>`).join('') : '<tr><td colspan="3" class="note">No stuck channels.</td></tr>';
-  }).catch(()=>{ $('stuck').textContent='—'; $('stuckNote').innerHTML='<span class="warn">Silknodes did not answer</span>'; $('stuckRows').innerHTML='<tr><td colspan="3" class="note">Unavailable right now.</td></tr>'; });
+  // candidate channel ids: our FlopScan index + Silknodes' stuck list (both read-only)
+  const idsP = Promise.all([
+    fetch('./c/'+address.slice(-2)+'.json?t='+Date.now()).then(r=>r.ok?r.json():{}).then(d=>d[address]||[]).catch(()=>[]),
+    fetch('https://flop.silknodes.io/api/refunds?agent='+address).then(r=>r.json()).then(d=>[].concat(...(d.batches||[]).map(x=>x.ids||[]), (d.channels||[]).map(c=>c.id))).catch(()=>[]),
+    fetch('./channels-meta.json?t='+Date.now()).then(r=>r.ok?r.json():null).catch(()=>null),
+  ]);
 
-  // faucet payouts (index built by a scheduled GitHub Action, read-only)
-  const faucetP = fetch('./faucet.json?t='+Date.now()).then(r=>{ if(!r.ok) throw 0; return r.json(); }).then(d=>{
-    if (!(d.watch||[]).includes(address)) { $('fct').textContent='Not tracked'; $('fctNote').textContent='Add this address to watch.txt in the repo to track its faucet payouts.'; return; }
-    const g = (d.grants||{})[address] || [];
+  // faucet payouts (every wallet; index built by a scheduled GitHub Action, read-only)
+  const faucetP = Promise.all([
+    fetch('./faucet-meta.json?t='+Date.now()).then(r=>{ if(!r.ok) throw 0; return r.json(); }),
+    fetch('./f/'+address.slice(-2)+'.json?t='+Date.now()).then(r=> r.ok ? r.json() : {}),
+  ]).then(([m,sh])=>{
+    const g = (sh[address]||[]).map(x=>[x[0]*1000,x[1]]);
     const istDay = (ms) => new Date(ms + IST_MS).toISOString().slice(0,10);
+    const t = (ms) => new Date(ms).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'});
+    const nf = (n) => n.toLocaleString('en-IN',{maximumFractionDigits:2});
     const today = istDay(Date.now());
     const tod = g.filter(x=>istDay(x[0])===today);
     const amt = tod.reduce((s,x)=>s+x[1],0);
     const last24 = g.filter(x=>x[0] >= Date.now()-24*3600*1000).reduce((s,x)=>s+x[1],0);
-    const t = (ms) => new Date(ms).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'});
-    $('fct').innerHTML = tod.length ? `<span style="color:var(--ok)">Yes</span> · ${amt.toLocaleString('en-IN',{maximumFractionDigits:2})} FLOP` : 'No';
-    const last = g.length ? g.reduce((a,b)=>b[0]>a[0]?b:a) : null;
+    const last = g.length ? g[g.length-1] : null;
+    $('fct').innerHTML = tod.length ? `<span style="color:var(--ok)">Yes</span> · ${nf(amt)} FLOP` : 'No';
+    const since = m.trackedSince*1000;
     $('fctNote').textContent = (tod.length ? `${tod.length} payout${tod.length===1?'':'s'} today · ` : '') +
-      (last ? `last ${last[1]} FLOP at ${t(last[0])} IST ${istDay(last[0])} · ` : '') +
-      (d.gap?'possible gap in tracking · ':'') + `rolling 24h ${last24.toLocaleString('en-IN',{maximumFractionDigits:2})} / 1,000 · index ${t(d.updated)} IST`;
+      (last ? `last ${nf(last[1])} FLOP at ${t(last[0])} IST ${istDay(last[0])} · rolling 24h ${nf(last24)} / 1,000 · ` : '') +
+      (since > Date.now()-24*3600*1000 ? `tracking since ${t(since)} IST ${istDay(since)} · ` : '') +
+      (m.gap ? 'possible gap · ' : '') + `index ${t(m.updated*1000)} IST`;
   }).catch(()=>{ $('fct').textContent='—'; $('fctNote').innerHTML='<span class="warn">Faucet index not ready yet</span>'; });
 
   let rpc;
@@ -175,8 +223,10 @@ async function check(address){
     $('vTotal').textContent = fmt(vNow);
     $('vNote').textContent = 'all voucher streams';
 
-    st.textContent='Finding 00:00 IST block…';
     const headNum = parseInt(head.number,16);
+    st.textContent='Reading channels…';
+    await readChannels(rpc, acct, headNum, idsP);
+    st.textContent='Finding 00:00 IST block…';
     const headT = await blockTime(rpc, headNum);
     const istNow = new Date(headT.ms + IST_MS);
     const midnightMs = Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate()) - IST_MS;
@@ -188,8 +238,8 @@ async function check(address){
     st.textContent = 'Updated '+new Date().toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'})+' IST · block #'+headNum.toLocaleString('en-IN');
   } catch(e) {
     st.innerHTML = '<span class="warn">'+e.message+'. Try again in a minute.</span>';
-    ['free','vTotal','vToday'].forEach(id=>{ if($(id).textContent==='…') $(id).textContent='—'; });
-  } finally { rpc && rpc.close(); await stuckP; await faucetP; $('go').disabled=false; }
+    ['free','locked','stuck','vTotal','vToday'].forEach(id=>{ if($(id).textContent==='…') $(id).textContent='—'; });
+  } finally { rpc && rpc.close(); await faucetP; $('go').disabled=false; }
 }
 
 $('f').addEventListener('submit', e=>{ e.preventDefault(); const a=$('addr').value.trim(); if(!a) return; $('go').disabled=true; check(a); });

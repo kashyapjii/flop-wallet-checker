@@ -1,2 +1,0 @@
-# Addresses whose faucet payouts are tracked (one per line)
-5D4mvJ5ZQB4BNKH8wweKxur8ePdB1DPNGa5k2BcJgRjpLH4L
