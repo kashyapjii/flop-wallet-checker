@@ -47,6 +47,7 @@
     <div class="card"><div class="lab">Total vouchers</div><div class="val" id="vTotal">—</div><div class="note" id="vNote"></div></div>
     <div class="card"><div class="lab">Earned today (IST)</div><div class="val" id="vToday">—</div><div class="note" id="todayNote"></div></div>
     <div class="card" style="grid-column:1/-1"><div class="lab">Faucet claimed today (IST)</div><div class="val" id="fct">—</div><div class="note" id="fctNote"></div></div>
+    <div class="card" style="grid-column:1/-1"><div class="lab">Since last faucet claim</div><div class="val" id="nextRefill">—</div><div class="note" id="sinceNote"></div></div>
   </div>
   <p class="status" id="status"></p>
 
@@ -164,6 +165,45 @@ async function readChannels(rpc, acctHex, headNum, idsP){
   $('stuckRows').innerHTML = rows.length ? rows.map(c=>`<tr><td class="mono" style="word-break:break-all;font-size:12px">${c.id} <button class="cp" data-id="${c.id}">Copy</button> <a href="https://testnet.flopscan.io/channels/${c.id}" target="_blank" rel="noopener">FlopScan</a></td><td>${fmt(c.escrow)}</td><td>${c.state}</td><td>${c.fix}</td></tr>`).join('') : '<tr><td colspan="4" class="note">No stuck channels.</td></tr>';
 }
 
+async function lockedAt(rpc, acctHex, ids, at){
+  let locked=0n;
+  for (let i=0;i<ids.length;i+=200){
+    const part = ids.slice(i,i+200);
+    const keys = part.map(id=>'0x'+CHANNELS+b2c(id.slice(2)));
+    const res = await rpc.call('state_queryStorageAt',[keys, at]);
+    for (const [k,v] of ((res&&res[0]&&res[0].changes)||[])){
+      if(!v) continue; const h=v.slice(2);
+      if (h.slice(0,64)!==acctHex) continue;
+      if (parseInt(h.substr(237*2,2),16)===2) continue;
+      locked += leUint(h,193,16);
+    }
+  }
+  return locked;
+}
+async function sinceFaucet(rpc, acct, headNum, headT, free, vNow, idsP, faucetP){
+  const f = await faucetP;
+  if (!f || !f.last){ $('nextRefill').textContent='—'; $('sinceNote').textContent='No faucet payout found in the index.'; return; }
+  const [lastMs, lastAmt] = f.last;
+  const fb = await blockAtOrBefore(rpc, headNum, headT.ms, lastMs);
+  const [idx, silk] = await idsP;
+  const ids = [...new Set([...idx, ...silk].map(x=>x.toLowerCase()))];
+  const [accThen, vThen, lockThen, lockNow] = await Promise.all([
+    rpc.call('state_getStorage',['0x'+SYSTEM_ACCOUNT+b2c(acct), fb.hash]),
+    voucherTotal(rpc, acct, fb.hash),
+    lockedAt(rpc, acct, ids, fb.hash),
+    lockedAt(rpc, acct, ids, undefined),
+  ]);
+  const spent = (leUint(accThen,16,16) + lockThen) - (free + lockNow);
+  const earned = vNow - vThen;
+  const settled = Number(earned)/1e18;
+  const left24 = Math.max(0, 1000 - (f.last24||0));
+  const est = settled >= 0.425 ? Math.min(Math.max(10, 2*settled), left24) : 0;
+  const nf = (n) => n.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const t = new Date(lastMs).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',day:'2-digit',month:'short'});
+  $('nextRefill').innerHTML = `Next refill ≈ ${nf(est)} FLOP`;
+  $('sinceNote').textContent = `Since claim at ${t} IST: FLOP spent ${fmt(spent)} (fees included, a minimum) · vouchers earned +${fmt(earned)} · estimate = 2 × settled spend (vouchers), min 10, capped by ${nf(left24)} left of the 1,000 rolling-24h limit. Rules from faucet.flop.network/limits.`;
+}
+
 document.addEventListener('click', e=>{
   const b=e.target.closest('button.cp, #copyAll'); if(!b) return;
   const txt = b.id==='copyAll' ? (window.__stuckIds||[]).join('\n') : b.dataset.id;
@@ -172,8 +212,8 @@ document.addEventListener('click', e=>{
 
 async function check(address){
   const st = $('status');
-  ['free','locked','stuck','vTotal','vToday','fct'].forEach(id=>$(id).textContent='…');
-  ['freeNote','lockedNote','stuckNote','vNote','todayNote','fctNote'].forEach(id=>$(id).textContent='');
+  ['free','locked','stuck','vTotal','vToday','fct','nextRefill'].forEach(id=>$(id).textContent='…');
+  ['freeNote','lockedNote','stuckNote','vNote','todayNote','fctNote','sinceNote'].forEach(id=>$(id).textContent='');
   let acct;
   try { acct = hex(decodeAddress(address)); } catch { st.textContent='That is not a valid FLOP (SS58) address.'; ['free','locked','stuck','vTotal','vToday','fct'].forEach(id=>$(id).textContent='—'); return; }
   history.replaceState(null,'','?a='+address);
@@ -206,7 +246,8 @@ async function check(address){
       (last ? `last ${nf(last[1])} FLOP at ${t(last[0])} IST ${istDay(last[0])} · rolling 24h ${nf(last24)} / 1,000 · ` : '') +
       (since > Date.now()-24*3600*1000 ? `tracking since ${t(since)} IST ${istDay(since)} · ` : '') +
       (m.gap ? 'possible gap · ' : '') + `index ${t(m.updated*1000)} IST`;
-  }).catch(()=>{ $('fct').textContent='—'; $('fctNote').innerHTML='<span class="warn">Faucet index not ready yet</span>'; });
+    return { last, last24 };
+  }).catch(()=>{ $('fct').textContent='—'; $('fctNote').innerHTML='<span class="warn">Faucet index not ready yet</span>'; return null; });
 
   let rpc;
   try {
@@ -235,6 +276,8 @@ async function check(address){
     const today = vNow - vMid;
     $('vToday').textContent = (today>=0n?'+':'') + fmt(today);
     $('todayNote').textContent = 'since 00:00 IST '+istNow.toISOString().slice(0,10);
+    st.textContent='Reading since last faucet claim…';
+    try { await sinceFaucet(rpc, acct, headNum, headT, free, vNow, idsP, faucetP); } catch(e){ $('nextRefill').textContent='—'; $('sinceNote').innerHTML='<span class="warn">Could not read: '+e.message+'</span>'; }
     st.textContent = 'Updated '+new Date().toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'})+' IST · block #'+headNum.toLocaleString('en-IN');
   } catch(e) {
     st.innerHTML = '<span class="warn">'+e.message+'. Try again in a minute.</span>';
