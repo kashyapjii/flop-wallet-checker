@@ -4,8 +4,7 @@ import json, os, sys, time, urllib.request
 
 FAUCET = "5CcDr5BcVWGqdyk7EK3S43PPd4E1yTFHPMGjtjqvRLttgXtw"
 API = "https://testnet.flopscan.io/api/accounts/%s/transactions?limit=100&offset=%d"
-PREV = "https://kashyapjii.github.io/flop-wallet-checker/faucet.json"
-OUT = sys.argv[1] if len(sys.argv) > 1 else "site/faucet.json"
+OUT = sys.argv[1] if len(sys.argv) > 1 else "faucet.json"
 KEEP_MS = 26 * 3600 * 1000
 MAX_PAGES = 54  # FlopScan stops paging near offset 5500
 
@@ -20,7 +19,10 @@ def get(url, tries=8):
 
 watch = {l.strip() for l in open("watch.txt") if l.strip() and not l.startswith("#")}
 now = int(time.time() * 1000)
-prev = get(PREV, 3) or {}
+try:
+    prev = json.load(open(OUT))
+except Exception:
+    prev = {}
 grants = {a: g for a, g in (prev.get("grants") or {}).items() if a in watch}
 seen = set(prev.get("lastHashes") or [])
 IST = 19800000
