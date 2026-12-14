@@ -65,6 +65,7 @@
       <button id="connectBtn">1. Connect wallet</button>
       <select id="acctSel" style="display:none"></select>
       <button id="claimBtn" disabled>2. Claim all</button>
+      <button id="disconnectBtn" class="sec" style="display:none">Disconnect wallet</button>
     </div>
     <div class="note" id="claimStatus"></div>
     <details class="note" style="margin-top:8px"><summary>No wallet extension? Use polkadot.js instead</summary>
@@ -353,12 +354,21 @@ $('connectBtn').addEventListener('click', async ()=>{
     for (const a of accts){ const o=document.createElement('option'); o.value=a.address; o.textContent=(a.meta.name?a.meta.name+' · ':'')+short(a.address); if(a.address===want) o.selected=true; sel.appendChild(o); }
     sel.style.display=''; chosen = sel.value;
     $('connectBtn').textContent='Connected'; $('connectBtn').className='sec';
+    $('disconnectBtn').style.display='';
     sel.onchange=()=>{ chosen=sel.value; if(chosen!==$('addr').value.trim()){ $('addr').value=chosen; $('go').disabled=true; check(chosen);} };
     if (chosen !== want){ $('addr').value=chosen; $('go').disabled=true; await check(chosen); }
     cs.textContent='Wallet connected: '+short(chosen);
     loadApi().then(()=>{ buildPjsLink(); cs.textContent='Wallet connected: '+short(chosen); }).catch(e=>cs.innerHTML='<span class="warn">'+e.message+'</span>');
     updateClaim();
   } catch(e){ cs.innerHTML='<span class="warn">'+e.message+'</span>'; }
+});
+$('disconnectBtn').addEventListener('click', ()=>{
+  chosen = null; ext = null;
+  const sel=$('acctSel'); sel.onchange=null; sel.innerHTML=''; sel.style.display='none';
+  $('connectBtn').textContent='1. Connect wallet'; $('connectBtn').className='';
+  $('disconnectBtn').style.display='none';
+  $('claimBtn').disabled = true;
+  $('claimStatus').innerHTML='Wallet disconnected. To fully revoke this site\'s access, remove it in your wallet extension\'s connected sites.';
 });
 $('claimBtn').addEventListener('click', async ()=>{
   const cs=$('claimStatus'); const btn=$('claimBtn'); btn.disabled=true;
