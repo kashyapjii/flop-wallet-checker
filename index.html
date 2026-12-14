@@ -323,7 +323,7 @@ function updateClaim(){
 async function loadApi(){
   if (papi) return papi;
   $('claimStatus').textContent = 'Loading chain tools…';
-  const { ApiPromise, WsProvider } = await import('https://esm.sh/@polkadot/api@16.5.4');
+  const { ApiPromise, WsProvider } = await import('./polkadot.bundle.mjs');
   for (const u of RPCS){
     try { papi = await Promise.race([ApiPromise.create({ provider: new WsProvider(u), noInitWarn:true }), new Promise((_,r)=>setTimeout(()=>r(new Error('timeout')),20000))]); return papi; } catch {}
   }
@@ -342,7 +342,7 @@ $('connectBtn').addEventListener('click', async ()=>{
   const cs=$('claimStatus');
   try {
     cs.textContent='Asking your wallet extension…';
-    const { web3Enable, web3Accounts, web3FromAddress } = await import('https://esm.sh/@polkadot/extension-dapp@0.58.6');
+    const { web3Enable, web3Accounts, web3FromAddress } = await import('./polkadot.bundle.mjs');
     const exts = await web3Enable('FLOP Wallet Checker');
     if (!exts.length){ cs.innerHTML='<span class="warn">No wallet extension found or access was denied. Install Polkadot.js, Talisman or SubWallet, import your FLOP wallet, and allow this site.</span>'; return; }
     const accts = await web3Accounts({ ss58Format: 42 });
@@ -365,7 +365,7 @@ $('claimBtn').addEventListener('click', async ()=>{
   try {
     if (chosen !== $('addr').value.trim()) throw new Error('Connected wallet and checked wallet differ. Pick the same one.');
     const api = await loadApi();
-    const { decodeAddress } = await import('https://esm.sh/@polkadot/util-crypto@13.2.3');
+    const { decodeAddress } = await import('./polkadot.bundle.mjs');
     if (hex(decodeAddress(chosen)) !== window.__acctHex) throw new Error('This wallet did not open these channels.');
     // re-verify each channel live right before signing
     const head = (await api.rpc.chain.getHeader()).number.toNumber();

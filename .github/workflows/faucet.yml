@@ -34,7 +34,7 @@ jobs:
       - name: Index faucet payouts (read-only)
         run: |
           mkdir -p site
-          cp index.html site/ && touch site/.nojekyll
+          cp index.html polkadot.bundle.mjs site/ && touch site/.nojekyll
           python3 scripts/faucet_index.py site
       - name: Index open channels per wallet (read-only)
         run: python3 scripts/channel_index.py site
