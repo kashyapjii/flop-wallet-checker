@@ -29,6 +29,9 @@
   h2{font-size:15px;margin:22px 0 4px}
   a{color:var(--acc)}
   footer{color:var(--mut);font-size:12px;margin-top:28px}
+  .claim{margin:10px 0}.claim .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  select{padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);max-width:100%}
+  button.sec{background:var(--line);color:var(--fg)}
   @media(max-width:520px){.grid{grid-template-columns:1fr}}
 </style>
 </head>
@@ -52,29 +55,32 @@
   <p class="status" id="status"></p>
 
   <h2>Stuck channels</h2>
-  <p class="sub" style="margin:0">Channels past their time limit whose escrow can be freed. Recovery is a transaction you sign yourself.</p>
+  <p class="sub" style="margin:0">Channels past their time limit whose escrow can be freed.</p>
+
+  <div class="card claim" id="claimCard">
+    <div class="lab">Claim all stuck FLOP</div>
+    <div class="val" id="claimAmt">—</div>
+    <div class="note" id="claimNote">Check a wallet above, then connect the same wallet to claim.</div>
+    <div class="row">
+      <button id="connectBtn">1. Connect wallet</button>
+      <select id="acctSel" style="display:none"></select>
+      <button id="claimBtn" disabled>2. Claim all</button>
+    </div>
+    <div class="note" id="claimStatus"></div>
+    <details class="note" style="margin-top:8px"><summary>No wallet extension? Use polkadot.js instead</summary>
+      <p style="margin:6px 0">Open the prepared transaction in polkadot.js, connect your wallet there, then Submit Transaction and sign.</p>
+      <p><a id="pjsLink" href="#" target="_blank" rel="noopener">Open claim-all in polkadot.js</a></p>
+    </details>
+  </div>
   <p style="margin:6px 0"><button id="copyAll" style="display:none">Copy all stuck channel IDs</button></p>
   <table><thead><tr><th>Channel ID</th><th>FLOP</th><th>State</th><th>Fix</th></tr></thead><tbody id="stuckRows"><tr><td colspan="4" class="note">—</td></tr></tbody></table>
-
-  <h2>How to reclaim stuck FLOP</h2>
-  <p class="sub" style="margin:0 0 6px">Use polkadot.js with your own wallet extension. You sign each transaction yourself, and each one costs a small fee.</p>
-  <p><a href="https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Ftestnet.flop.network%2F#/extrinsics" target="_blank" rel="noopener">Open polkadot.js Extrinsics (FLOP testnet)</a></p>
-  <ol class="sub" style="line-height:1.7">
-    <li>Open the link above and connect your wallet extension (Polkadot.js, Talisman or SubWallet).</li>
-    <li>In "using the selected account", pick the wallet that opened the channel.</li>
-    <li>In "submit the following extrinsic", choose <b>computeChannel</b>.</li>
-    <li>Pick the call shown in the Fix column for that channel: <b>timeout</b> for Open channels, <b>expireForceOpen</b> for Awaiting ack.</li>
-    <li>Paste the Channel ID (use the Copy button) into <b>channel_id</b>.</li>
-    <li>Click <b>Submit Transaction</b>, then <b>Sign and Submit</b> in your wallet.</li>
-    <li>Wait for the green "ExtrinsicSuccess" note. The escrow returns to your free balance. Press Check again to refresh.</li>
-  </ol>
-  <p class="sub">Tips: do one channel first to test. Don't use <b>finalize</b> (it fails with BadState and you lose the fee). If a call fails with a time error, the channel isn't past its limit yet, so wait and retry.</p>
+  <p class="sub" style="margin-top:10px">Works with Polkadot.js, Talisman or SubWallet holding the wallet that opened the channels. One signature claims up to 40 channels (more = a few signatures). It only sends <b>timeout</b> (open past its limit) and <b>expireForceOpen</b> (miner never acked); it never sends <b>finalize</b>. Live sessions still inside their limit are never touched. Each channel costs a small network fee, shown before you sign.</p>
 
   <footer>
     Balance and vouchers read straight from the chain (<span id="rpcName">testnet.flop.network</span>). Channel list indexed from FlopScan about every 30 min, plus
     <a href="https://flop.silknodes.io/refunds" target="_blank" rel="noopener">Silknodes Hotspot</a> (unofficial, third-party); each channel's escrow and state are then read live from the chain.
     Faucet payouts indexed from <a href="https://testnet.flopscan.io" target="_blank" rel="noopener">FlopScan</a> (faucet signer 5CcDr5…tXtw), refreshed about every 30 min.
-    "Earned today" = voucher balance now minus at 00:00 IST. Nothing here signs or sends anything.
+    "Earned today" = voucher balance now minus at 00:00 IST. Nothing is signed or sent unless you press Claim all and approve it in your own wallet. Your seed never touches this page.
   </footer>
 </main>
 
@@ -173,6 +179,8 @@ async function readChannels(rpc, acctHex, headNum, idsP){
   $('lockedNote').textContent = open+' open channel'+(open===1?'':'s')+(meta&&meta.updated?' · list '+new Date(meta.updated*1000).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'})+' IST':'');
   $('stuck').textContent = fmt(stuck);
   window.__stuckIds = rows.map(c=>c.id);
+  window.__stuck = rows; window.__stuckTotal = stuck; window.__acctHex = acctHex;
+  updateClaim();
   $('copyAll').style.display = rows.length ? '' : 'none';
   $('stuckNote').textContent = rows.length+' channel'+(rows.length===1?'':'s')+' past time limit';
   rows.sort((a,b)=> (b.escrow>a.escrow)?1:-1);
@@ -298,6 +306,102 @@ async function check(address){
     ['free','locked','stuck','vTotal','vToday'].forEach(id=>{ if($(id).textContent==='…') $(id).textContent='—'; });
   } finally { rpc && rpc.close(); await faucetP; $('go').disabled=false; }
 }
+
+
+// ---------------- Claim all (signs only in the user's own wallet extension) ----------------
+const BATCH = 40;
+let papi = null, ext = null, chosen = null;
+function short(a){ return a.slice(0,6)+'…'+a.slice(-4); }
+function batches(){ const r=window.__stuck||[]; const out=[]; for(let i=0;i<r.length;i+=BATCH) out.push(r.slice(i,i+BATCH)); return out; }
+function updateClaim(){
+  const rows = window.__stuck||[];
+  $('claimAmt').textContent = rows.length ? fmt(window.__stuckTotal)+' FLOP' : '0.00 FLOP';
+  $('claimNote').textContent = rows.length ? `${rows.length} stuck channel${rows.length===1?'':'s'} · ${batches().length} signature${batches().length===1?'':'s'} needed` : 'Nothing stuck for this wallet right now.';
+  $('claimBtn').disabled = !(rows.length && chosen);
+  buildPjsLink();
+}
+async function loadApi(){
+  if (papi) return papi;
+  $('claimStatus').textContent = 'Loading chain tools…';
+  const { ApiPromise, WsProvider } = await import('https://esm.sh/@polkadot/api@16.5.4');
+  for (const u of RPCS){
+    try { papi = await Promise.race([ApiPromise.create({ provider: new WsProvider(u), noInitWarn:true }), new Promise((_,r)=>setTimeout(()=>r(new Error('timeout')),20000))]); return papi; } catch {}
+  }
+  throw new Error('Could not reach a FLOP testnet RPC');
+}
+function calls(api, group){ return group.map(c => c.fix==='expireForceOpen' ? api.tx.computeChannel.expireForceOpen(c.id) : api.tx.computeChannel.timeout(c.id)); }
+async function buildPjsLink(){
+  const a=$('pjsLink'); const g=batches()[0];
+  if(!g){ a.removeAttribute('href'); a.textContent='Nothing to claim'; return; }
+  a.textContent='Open claim-all in polkadot.js'+(batches().length>1?' (first 40)':'');
+  try { const api = papi || null; if(!api) { a.href='https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Ftestnet.flop.network%2F#/extrinsics'; return; }
+    const hex = api.tx.utility.forceBatch(calls(api,g)).method.toHex();
+    a.href='https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Ftestnet.flop.network%2F#/extrinsics/decode/'+hex; } catch {}
+}
+$('connectBtn').addEventListener('click', async ()=>{
+  const cs=$('claimStatus');
+  try {
+    cs.textContent='Asking your wallet extension…';
+    const { web3Enable, web3Accounts, web3FromAddress } = await import('https://esm.sh/@polkadot/extension-dapp@0.58.6');
+    const exts = await web3Enable('FLOP Wallet Checker');
+    if (!exts.length){ cs.innerHTML='<span class="warn">No wallet extension found or access was denied. Install Polkadot.js, Talisman or SubWallet, import your FLOP wallet, and allow this site.</span>'; return; }
+    const accts = await web3Accounts({ ss58Format: 42 });
+    if (!accts.length){ cs.innerHTML='<span class="warn">Your extension has no accounts shared with this site.</span>'; return; }
+    ext = { web3FromAddress };
+    const sel=$('acctSel'); sel.innerHTML='';
+    const want = $('addr').value.trim();
+    for (const a of accts){ const o=document.createElement('option'); o.value=a.address; o.textContent=(a.meta.name?a.meta.name+' · ':'')+short(a.address); if(a.address===want) o.selected=true; sel.appendChild(o); }
+    sel.style.display=''; chosen = sel.value;
+    $('connectBtn').textContent='Connected'; $('connectBtn').className='sec';
+    sel.onchange=()=>{ chosen=sel.value; if(chosen!==$('addr').value.trim()){ $('addr').value=chosen; $('go').disabled=true; check(chosen);} };
+    if (chosen !== want){ $('addr').value=chosen; $('go').disabled=true; await check(chosen); }
+    cs.textContent='Wallet connected: '+short(chosen);
+    loadApi().then(()=>{ buildPjsLink(); cs.textContent='Wallet connected: '+short(chosen); }).catch(e=>cs.innerHTML='<span class="warn">'+e.message+'</span>');
+    updateClaim();
+  } catch(e){ cs.innerHTML='<span class="warn">'+e.message+'</span>'; }
+});
+$('claimBtn').addEventListener('click', async ()=>{
+  const cs=$('claimStatus'); const btn=$('claimBtn'); btn.disabled=true;
+  try {
+    if (chosen !== $('addr').value.trim()) throw new Error('Connected wallet and checked wallet differ. Pick the same one.');
+    const api = await loadApi();
+    const { decodeAddress } = await import('https://esm.sh/@polkadot/util-crypto@13.2.3');
+    if (hex(decodeAddress(chosen)) !== window.__acctHex) throw new Error('This wallet did not open these channels.');
+    // re-verify each channel live right before signing
+    const head = (await api.rpc.chain.getHeader()).number.toNumber();
+    const live = [];
+    const vals = await api.query.computeChannel.channels.multi(window.__stuck.map(c=>c.id));
+    window.__stuck.forEach((c,i)=>{ const v=vals[i]; if(v.isNone) return; const ch=v.unwrap(); const j=ch.toJSON();
+      if (c.fix==='timeout' && ch.state.isOpen && head > Math.max(j.openedAt,j.lastAttestedAt)+j.sla.maxDuration) live.push(c);
+      if (c.fix==='expireForceOpen' && ch.state.isPendingAck && head > ch.state.asPendingAck.ackDeadline.toNumber()) live.push(c); });
+    if (!live.length) throw new Error('Nothing is claimable right now (already claimed or not past its limit).');
+    window.__stuck = live; window.__stuckTotal = live.reduce((s,c)=>s+c.escrow,0n);
+    const groups = batches();
+    const { signer } = await ext.web3FromAddress(chosen);
+    // fee check
+    let fee=0n; for (const g of groups){ const pi = await api.tx.utility.forceBatch(calls(api,g)).paymentInfo(chosen); fee += pi.partialFee.toBigInt(); }
+    const acc = await api.query.system.account(chosen); const free = acc.data.free.toBigInt();
+    if (free < fee) throw new Error(`Not enough free FLOP for fees: need about ${fmt(fee)}, have ${fmt(free)}.`);
+    if (!confirm(`Claim ${fmt(window.__stuckTotal)} FLOP from ${live.length} channel(s)?\nNetwork fee ≈ ${fmt(fee,3)} FLOP across ${groups.length} signature(s).`)) { cs.textContent='Cancelled.'; return; }
+    let done=0, failed=0, k=0;
+    for (const g of groups){
+      k++; cs.textContent=`Sign ${k} of ${groups.length} in your wallet…`;
+      await new Promise((res,rej)=>{
+        api.tx.utility.forceBatch(calls(api,g)).signAndSend(chosen,{ signer },({status,events,dispatchError})=>{
+          if (dispatchError){ rej(new Error(dispatchError.isModule ? (()=>{const d=api.registry.findMetaError(dispatchError.asModule);return d.section+'.'+d.name})() : dispatchError.toString())); return; }
+          if (status.isInBlock){ cs.textContent=`Batch ${k} in block, waiting…`; }
+          if (status.isInBlock || status.isFinalized){
+            let itemFail = events.filter(({event})=>api.events.utility.ItemFailed.is(event)).length;
+            failed += itemFail; done += g.length - itemFail; res();
+          }
+        }).catch(rej);
+      });
+    }
+    cs.innerHTML = `<span style="color:var(--ok)">Done: ${done} channel(s) claimed${failed?`, ${failed} failed (try again later)`:''}.</span> Refreshing…`;
+    setTimeout(()=>{ $('go').disabled=true; check(chosen); }, 4000);
+  } catch(e){ cs.innerHTML='<span class="warn">'+(e.message||e)+'</span>'; }
+  finally { btn.disabled = !((window.__stuck||[]).length && chosen); }
+});
 
 $('f').addEventListener('submit', e=>{ e.preventDefault(); const a=$('addr').value.trim(); if(!a) return; $('go').disabled=true; check(a); });
 const q = new URLSearchParams(location.search).get('a');
