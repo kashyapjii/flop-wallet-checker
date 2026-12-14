@@ -13,8 +13,10 @@ STATUSES = ("open", "settling")
 OVERLAP = 600  # blocks re-read on incremental runs
 
 
-def get(url, tries=10):
+def get(url, tries=4):
     for i in range(tries):
+        if time.time() > DEADLINE:
+            return None
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "flop-wallet-checker"})
             return json.load(urllib.request.urlopen(req, timeout=40))
@@ -35,7 +37,9 @@ try:
 except Exception:
     st = {}
 full = st.get("fullDay") != today or not st.get("agents")
-agents = {} if full else {a: set(v) for a, v in st["agents"].items()}
+# keep the old list even on a full rebuild (the page re-reads every channel live, so closed ones are harmless)
+agents = {a: set(v) for a, v in (st.get("agents") or {}).items()}
+DEADLINE = time.time() + 12 * 60  # never hold up the Pages deploy for long
 max_opened = 0 if full else st.get("maxOpened", 0)
 failed = 0
 
