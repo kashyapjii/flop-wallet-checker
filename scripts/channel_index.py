@@ -143,6 +143,13 @@ for src in (sweep_done, sweep_new):
     for a, ids in src.items():
         agents.setdefault(a, set()).update(ids)
 
+# channels found by a one-off full on-chain scan that the sweep has not reached yet (read-only ids)
+try:
+    for a, ids in json.load(open(os.path.join(os.path.dirname(__file__), "extra_channels.json"))).items():
+        agents.setdefault(a, set()).update(ids)
+except Exception:
+    pass
+
 shards = {}
 for a, ids in agents.items():
     shards.setdefault(a[-2:], {})[a] = sorted(ids)
